@@ -28,17 +28,18 @@ python tools/benchmark_dataloader.py --config enhanced --full
 # 训练后手动 test 评估
 python -c "from ultralytics import YOLO; m=YOLO('runs/xxx/weights/best.pt'); m.val(data='dataset_yolo/fold_0/data.yaml', split='test')"
 
+# Competition Metrics 评估 (IoU=0.3, F1)
+python competition_metrics.py --weights runs/xxx/weights/best.pt --data dataset_yolo/test
+python competition_metrics.py --weights runs/xxx/weights/best.pt --data dataset_yolo/test --search  # 自动搜索最佳 conf/NMS
+
+# s → m → l 串行训练链 (4×GPU 0-3, nohup 后台)
+nohup bash runs/run_sml_chain.sh > /dev/null 2>&1 &
+
 # Checkpoint 评估 (val+test, per-class, Head/Mid/Tail 分组)
 python runs/exp6_test50/eval_checkpoint.py --weights runs/xxx/weights/best.pt --label epXX
 
-# Mosaic 策略对比实验 (全自动串行)
-bash run_mosaic_experiments.sh
-
-# 生成对比报告
-python tools/benchmark_mosaic.py
-
 # 监控
-python plot_metrics.py runs/enhanced_fold0_1000ep-10/results.csv --watch 120
+python plot_metrics.py runs/xxx/results.csv --watch 60  # 含 Competition F1 曲线
 watch -n2 nvidia-smi
 ```
 
@@ -47,10 +48,22 @@ watch -n2 nvidia-smi
 完整架构见 `CLAUDE.system.md`。这里只记关键关系：
 
 - `train.py` → `ultralytics.YOLO` → `task_map["obb"]` → `OBBTrainer/OBBValidator/OBBPredictor`
-- DDP 通过 `generate_ddp_file()` 序列化 trainer 到临时 `.py`，再 `torch.distributed.run` 启动 8 个子进程
+- DDP 通过 `generate_ddp_file()` 序列化 trainer 到临时 `.py`，再 `torch.distributed.run` 启动子进程
 - `BaseTrainer._do_train()` 是核心训练循环（`engine/trainer.py:390`）
 - `v8OBBLoss` 是 OBB Loss 入口（`utils/loss.py:986`），含 ProbIoU + BCE/Focal + DFL + Angle
 - `RotatedTaskAlignedAssigner` 用点积测试判断锚点是否在旋转框内（`utils/tal.py:359`）
+
+### Competition Metrics 体系（2026-07-03 新增）
+
+独立于 COCO mAP 的比赛评分系统：
+
+- **`competition_metrics.py`**: 独立评估模块，IoU=0.3 贪心匹配，F1 计算，conf/NMS 参数搜索，JSON/MD 报告
+- **`obb/val.py:OBBValidator`**: 训练时在 `_process_batch` 中复用 probiou 矩阵并行做 IoU=0.3 匹配，零额外推理开销
+- **`metrics.py:Metric`**: 新增 `competition_f1` 字段，`DetMetrics.keys` 追加 `metrics/competition_f1(B)`
+- **`trainer.py`**: `validate()` 追踪 `best_competition_f1`，`save_model()` 保存双 best（`best.pt` 按 mAP50-95，`best_f1.pt` 按 Competition F1）
+- **`plot_metrics.py`**: 重写，增加 Competition F1 曲线和摘要面板，训练时每 epoch 自动刷新 `training_metrics.png`
+
+数据流：`_process_batch` → IoU=0.3 贪心匹配 → comp_tp/fp/fn 累加 → `gather_stats` DDP 汇聚 → `get_stats` 计算 F1 → `results_dict` 包含 `competition_f1` → CSV + best_f1.pt
 
 ## 重要注意事项
 
@@ -82,16 +95,20 @@ enhanced 配置（P2+800 分辨率）下 batch=96 是安全上限。更大的 ba
 | `utils/callbacks/base.py` | 移除训练内 test 回调（DDP 死锁），改为 no-op |
 | `data/build.py` | `persistent_workers=True` + worker 数量公式优化 |
 | `utils/profile_loader.py` | **新增** DataLoader Profiling 框架 |
-| `engine/trainer.py` | Profiling 集成（profile_loader 开关） |
+| `engine/trainer.py` | Profiling 集成; **双 best 保存** (best.pt mAP50-95 + best_f1.pt Competition F1); 自定义 plot_metrics |
 | `cfg/default.yaml` | 新增增强超参数注册 |
 | `cfg/models/11/yolo11-obb-p2.yaml` | **新增** P2 检测层模型定义 |
 | `utils/loss.py` | **Bug修复**: FocalLoss标量→per-element; WiseIoU rbox2dist参数修复 |
 | `models/utils/loss.py` | 适配FocalLoss per-element返回值 |
-| `tools/benchmark_mosaic.py` | **新增** Mosaic 策略对比分析和报告生成 |
-| `run_mosaic_experiments.sh` | **新增** 串行执行多组 Mosaic 实验的自动化脚本 |
+| `utils/metrics.py` | `Metric` 新增 `competition_f1` 字段; `DetMetrics.keys` 追加 competition_f1 |
+| `models/yolo/obb/val.py` | `_competition_match()` IoU=0.3 贪心匹配; `gather_stats`/`get_stats` DDP兼容 |
+| `competition_metrics.py` | **新增** 独立比赛评分模块: IoU=0.3, F1, conf/NMS搜索, JSON/MD报告 |
+| `plot_metrics.py` | **重写** 含 Competition F1 曲线和摘要，训练时每epoch自动刷新 |
+| `configs/enhanced_s.yaml` | **新增** yolo11s-obb-p2, batch=48, close_mosaic=600 |
+| `configs/enhanced_m.yaml` | **新增** yolo11m-obb-p2, batch=24, close_mosaic=600 |
+| `configs/enhanced_l.yaml` | **新增** yolo11l-obb-p2, batch=16, close_mosaic=600 |
+| `runs/run_sml_chain.sh` | **新增** s→m→l 串行训练链 (4×GPU 0-3, nohup) |
 | `runs/exp6_test50/eval_checkpoint.py` | **新增** Checkpoint val+test 评估 (per-class, Head/Mid/Tail) |
-| `runs/exp6_test50/auto_continue.py` | **新增** 续训自动化监控与决策脚本 |
-| `runs/exp6_test50/prepare_next_chunk.py` | **新增** 训练 chunk 配置生成器 |
 
 ## 调优经验 (2026-06-29)
 
@@ -152,23 +169,33 @@ YAML `device: 4,5,6,7` + ultralytics内部`select_device()`自动设CUDA_VISIBLE
 | 文件 | 用途 | 关键参数 |
 |------|------|----------|
 | `configs/baseline.yaml` | 基线 yolo11n-obb 640 | 标准 |
-| `configs/enhanced.yaml` | P2+800增强 | 当前基线 |
-| `configs/exp_mosaic_base.yaml` | **Mosaic策略对比基准** (基于exp1_focal_v10) | Focal γ=2.0, 唯一变量close_mosaic |
-| `configs/exp5_finetune.yaml` | 低lr精调 | lr0=0.005, 从Exp2 best.pt |
-| `configs/exp6_test.yaml` | Mosaic重开续训 | lr=0.0003, close_mosaic=30, 效果最好 |
+| `configs/enhanced.yaml` | P2+800增强 (n) | 已弃用，用 s/m/l 替代 |
+| `configs/enhanced_s.yaml` | **yolo11s-obb-p2** | batch=48, close_mosaic=600 |
+| `configs/enhanced_m.yaml` | **yolo11m-obb-p2** | batch=24, close_mosaic=600 |
+| `configs/enhanced_l.yaml` | **yolo11l-obb-p2** | batch=16, close_mosaic=600 |
+| `configs/exp_mosaic_base.yaml` | **Mosaic策略对比基准** | Focal γ=2.0, 唯一变量close_mosaic |
+| `configs/exp_mosaic_reopen.yaml` | **Exp6式重开** | MuSGD, lr0=0.0003, close_mosaic=30 |
 
-### ⭐ Mosaic 策略对比实验 (TODO02, 进行中)
+### ⭐ Mosaic 策略对比实验 (已完成, 2026-07-02)
 
-| 方案 | close_mosaic | 实验名 | 状态 |
-|------|-------------|--------|------|
-| A | 15 | exp_mosaic_A_close15 | ✅ 完成 |
-| B | 30 | exp1_focal_v10 | ✅ 复用 |
-| C | 100 | exp_mosaic_C_close100 | 🔄 进行中 |
-| D | 300 | exp_mosaic_D_close300 | ⏳ |
-| E | 500 | exp_mosaic_E_close500 | ⏳ |
-| F | 0 (永不关闭) | exp_mosaic_F_never | ⏳ |
+| 方案 | close_mosaic | 实验名 | val mAP50-95 | 备注 |
+|------|-------------|--------|-------------|------|
+| A | 15 | exp_mosaic_A_close15 | 0.2147 | P=0.42/R=0.35, 高P低R (漏检) |
+| C | 100 | exp_mosaic_C_close100-2 | 0.2201 | |
+| **D** | **300** | exp_mosaic_D_close300 | **0.2347** | P/R均衡, 最佳 |
+| E | 500 | exp_mosaic_E_close500 | — | ep21 中止 |
+| F | 0 (永不关) | 未运行 | — | |
 
-实验链: `run_mosaic_experiments.sh` 自动串行 C→D→E→F，完成后 `tools/benchmark_mosaic.py` 生成对比报告。
+**核心结论**: **close_mosaic 越晚越好**，D(300) > C(100) > A(15)，D 领先 A 0.020 (+9.3%)。
+
+三阶段行为:
+1. ep1-100: 三者几乎重合（Mosaic 全开）
+2. ep100-300: A 领先（最早关 Mosaic，早期收敛快，但这是**虚假繁荣**——空间记忆捷径）
+3. ep300-500: **D 反超**（关 Mosaic 后 50ep 涨 0.014，是 A 同期 3.5 倍）
+
+A 的高 P 低 R (0.42/0.35) 是空间先验过拟合的典型症状——只在熟悉位置认车，漏检多。
+
+详细分析见 `docs/experiment_notes_v2-未固化.md`。
 
 > ⚠️ `exp_mosaic_base.yaml` 使用 `optimizer: auto` → lr0 被强制 0.01、warmup_bias_lr 被强制 0.0。如需自定义这些值，改用 `optimizer: MuSGD`。
 
@@ -182,3 +209,73 @@ YAML `device: 4,5,6,7` + ultralytics内部`select_device()`自动设CUDA_VISIBLE
 - 增益与样本量成反比: Bus (+0.105) >> Small Car (+0.019)
 
 **教训**: close_mosaic 不宜过早。Mosaic 对长尾类别是"场景解耦"手段，不仅是数据增强。
+
+### ⭐ Exp6 重开并非万能 — 前提是「先学僵」(2026-07-02)
+
+Exp6 重开有效的前提是模型已经**深度固化**（984ep 无 Mosaic）。500ep 级别下尝试对 A/C 做重开 (close=30, lr=0.0003)，无任何提升:
+- A_reopen ep14: 0.2144 (原值 0.2147)
+- C_reopen ep9: 0.2127 (原值 0.2201)
+
+**500 epoch 不足以形成深度的空间先验过拟合**。如需在 500ep 后做重开，应先把训练延长到 1000 epoch。重开配置用 `configs/exp_mosaic_reopen.yaml` (MuSGD, lr=0.0003, close=30)。
+
+### results.csv 列位说明
+
+ultralytics 的 CSV 列顺序容易搞混:
+- 第 7 列: `metrics/precision(B)`
+- 第 8 列: `metrics/recall(B)`
+- 第 9 列: `metrics/mAP50(B)`
+- **第 10 列: `metrics/mAP50-95(B)`** ← COCO 主流指标
+- **第 11 列: `metrics/competition_f1(B)`** ← 比赛 Official F1 (IoU=0.3)
+
+### DDP worker 清理
+
+仅杀父进程不够，DDP worker 会残留占用 GPU 显存：
+
+```bash
+# 找出所有 DDP worker 并杀掉
+nvidia-smi --query-compute-apps=pid,gpu_bus_id --format=csv,noheader | awk '{print $1}' | xargs -r kill -9
+# 或按用户清
+ps aux | grep -E "multiprocessing|forkserver|resource_tracker|torch.distributed" | grep $(whoami) | awk '{print $2}' | xargs -r kill -9
+```
+
+### 训练必须后台运行
+
+预计 >5h 的训练任务必须用 `nohup` 启动，不要依赖 Bash 工具 `run_in_background`（session 结束后会清理）。正确做法：
+
+```bash
+nohup bash runs/run_sml_chain.sh > /dev/null 2>&1 &
+# 或
+nohup python train.py --cfg ... > /tmp/train.log 2>&1 &
+```
+
+### last.pt 可能被 strip
+
+`final_eval()` 会调用 `strip_optimizer(self.last)` 把 last.pt 的 model/ema 清空（只剩元数据）。如果 last.pt 大小只有 ~160KB（正常应为 50MB+），需要用 `best.pt` 续训。先 `cp best.pt last.pt`，再 `--resume`。
+
+### 目录名冲突
+
+ultralytics 检测到目录已存在时自动加 `-2` 后缀（如 `exp_mosaic_C_close100` → `exp_mosaic_C_close100-2`）。自动化脚本中写死目录名可能找不到正确路径。解决办法: 启动前删除/移走旧残留目录。
+
+### ⚠️ 禁止修改 build_dataloader 函数签名 (2026-07-09)
+
+**绝对不能**修改 `ultralytics/data/build.py` 中的 `build_dataloader` 函数签名或在该模块添加新的 Sampler 类。即使新代码路径未被调用，仅添加参数/类就会导致 DDP 训练在首个 batch 处死锁（480s+/batch 而非正常 2s/batch）。原因与 Python 3.14 `forkserver` 多进程模式下的序列化有关。如需自定义 Sampler，在 `train.py` 层面 monkey-patch。
+
+### ⚠️ cache=disk 在 FAIR1M 合并数据集上会导致 DataLoader 卡死 (2026-07-09)
+
+`cache: disk` 在 24,983 张 TIFF 图片的数据集上会导致 DataLoader worker 无法正常创建，训练卡在第一个 batch。根因可能是 24,983 个 `.npy` 文件 + 96 workers + `forkserver` 的某种交互 bug。使用默认 `cache: false`（实时 TIFF 解码）正常工作。
+
+### 数据集格式与加载 (2026-07-09)
+
+训练集 24,983 张图片全部为 TIFF 格式（原始 8,495 + FAIR1M 16,488）。`cache=false` 下实时 TIFF 解码可正常工作，epoch 1 ~8-17 分钟。需缓存加速时，**不要用 `cache=disk`**，改用 TIFF→JPEG 批量转换（quality=95，训练无损）。
+
+```bash
+# 当前可用配置
+python train.py --cfg configs/enhanced_m.yaml --fold 0 --name enhanced_m_11cls \
+    --epochs 1500 --batch 48 --max-det 400 --close-mosaic 600
+```
+
+### DDP 训练死锁排查 (2026-07-09)
+
+症状: "Starting training" 后首个 batch 时间 >100s（正常 <5s），GPU 利用率 0-100% 剧烈波动。
+根因: 修改了 ultralytics 核心模块（build.py）的函数签名或类定义 → Python 3.14 forkserver 序列化异常 → worker 创建失败 → DataLoader 卡死。
+修复: `git checkout -- ultralytics_src/ultralytics/data/build.py` 回退所有修改。

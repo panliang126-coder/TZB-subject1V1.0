@@ -25,6 +25,7 @@ Scale-aware Weight、Slide Loss 等全部增强功能。
 """
 
 import argparse
+import os
 import sys
 import yaml
 import torch
@@ -32,6 +33,7 @@ from pathlib import Path
 
 # 将本地 ultralytics 添加到路径
 PROJECT_ROOT = Path(__file__).parent
+sys.path.insert(0, str(PROJECT_ROOT))  # 项目根目录 (tools.lmdb_dataset 等)
 sys.path.insert(0, str(PROJECT_ROOT / 'ultralytics_src'))
 
 from ultralytics import YOLO
@@ -101,6 +103,9 @@ def main():
     parser.add_argument('--profile-loader', action='store_true', default=None, help='开启 DataLoader Profiling')
     parser.add_argument('--resume', action='store_true', help='从检查点恢复')
     parser.add_argument('--close-mosaic', type=int, default=None, help='关闭 Mosaic 增强的 epoch 数 (0=永不关闭)')
+    parser.add_argument('--max-det', type=int, default=None, help='每张图最多检测数 (default: 300)')
+    parser.add_argument('--compile', action='store_true', default=None, help='启用 torch.compile() 加速训练 (PyTorch>=2.0)')
+    parser.add_argument('--lmdb', type=str, default=None, help='使用 LMDB 数据集路径 (例: dataset_yolo/lmdb_train)')
 
     # ── 增强开关 (Ablation 用) ──
     loss_group = parser.add_argument_group('Loss 优化')
@@ -181,6 +186,18 @@ def main():
     # close_mosaic 覆盖（0 也是有效值，用 is not None 判断）
     if args_parsed.close_mosaic is not None:
         args['close_mosaic'] = args_parsed.close_mosaic
+    if args_parsed.max_det is not None:
+        args['max_det'] = args_parsed.max_det
+    if args_parsed.compile is not None:
+        args['compile'] = args_parsed.compile
+    if args_parsed.lmdb:
+        # 不放入 args (YOLO 会拒绝未知参数)，改为环境变量传递
+        lmdb_full_path = str(PROJECT_ROOT / args_parsed.lmdb)
+        os.environ["YOLO_LMDB_PATH"] = lmdb_full_path
+        print(f"📦 LMDB 数据集: {lmdb_full_path}")
+        # 确保 DDP 子进程也能导入 tools.lmdb_dataset
+        if str(PROJECT_ROOT) not in sys.path:
+            sys.path.insert(0, str(PROJECT_ROOT))
 
     # 实验名称
     if args_parsed.name:
@@ -205,6 +222,10 @@ def main():
             features.append('socp')
         feature_str = '_'.join(features) if features else 'baseline'
         args['name'] = f"{model_name}_fold{args_parsed.fold}_{feature_str}"
+
+    # max_det 特殊处理：YAML 可能不生效，强制覆盖
+    if args_parsed.max_det is not None:
+        args['max_det'] = args_parsed.max_det
 
     args['project'] = str(PROJECT_ROOT / 'runs')
 
@@ -235,6 +256,7 @@ def main():
     print(f"    Cos LR:        {args['cos_lr']}")
     print(f"    Multi-scale:   {args.get('multi_scale', 0)}")
     print(f"    Close Mosaic:  {args.get('close_mosaic', '未设置')}")
+    print(f"    Compile:       {args.get('compile', False)}")
     print("=" * 70)
 
     # ── 断点续训 ──
@@ -263,12 +285,12 @@ def main():
                 args['resume'] = True
                 args['exist_ok'] = True
             else:
-                # 训练已完成，只有权重 → 加载权重，作为新训练起点
-                print(f"🔁 训练已完成，加载权重继续训练: {last_pt}")
+                # optimizer 已剥离（如 8卡→4卡切换），在原目录续训
+                print(f"🔁 权重续训 (需重新构建 optimizer): {last_pt}")
                 print(f"   原 epoch: {ckpt.get('epoch', '未知')}")
                 model = YOLO(str(last_pt))
-                args['resume'] = False
-                # 不改动已有目录，让 ultralytics 自动生成新目录名
+                args['resume'] = True
+                args['exist_ok'] = True
         else:
             print(f"⚠️ 未找到 {last_pt}，从模型配置重新开始")
             model = YOLO(args['model'])
