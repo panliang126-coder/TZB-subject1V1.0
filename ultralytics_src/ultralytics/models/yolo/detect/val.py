@@ -281,7 +281,16 @@ class DetectionValidator(BaseValidator):
 
     def print_results(self) -> None:
         """Print training/validation set metrics per class."""
-        pf = "%22s" + "%11i" * 2 + "%11.3g" * len(self.metrics.keys)  # print format
+        n_keys = len(self.metrics.keys)
+        n_vals = len(self.metrics.mean_results())
+        pf = "%22s" + "%11i" * 2 + "%11.3g" * n_keys  # print format
+        # Safety: ensure format placeholders match arguments
+        n_placeholders = 3 + n_keys  # 1(%22s) + 2(%11i) + n_keys(%11.3g)
+        n_args = 3 + n_vals  # "all" + seen + nt_per_class + mean_results
+        assert n_placeholders == n_args, (
+            f'print_results format mismatch: {n_placeholders} placeholders vs {n_args} args '
+            f'(keys={n_keys} mean_results={n_vals}). Check metrics.keys vs mean_results alignment.'
+        )
         LOGGER.info(pf % ("all", self.seen, self.metrics.nt_per_class.sum(), *self.metrics.mean_results()))
         if self.metrics.nt_per_class.sum() == 0:
             LOGGER.warning(f"no labels found in {self.args.task} set, cannot compute metrics without labels")
@@ -289,6 +298,11 @@ class DetectionValidator(BaseValidator):
         # Print results per class
         if self.args.verbose and not self.training and self.nc > 1:
             for i, c in enumerate(self.metrics.ap_class_index):
+                n_per_class = 3 + len(self.metrics.class_result(i))
+                assert n_per_class == n_placeholders, (
+                    f'print_results per-class mismatch: {n_placeholders} placeholders vs {n_per_class} args '
+                    f'(class_result={len(self.metrics.class_result(i))})'
+                )
                 LOGGER.info(
                     pf
                     % (

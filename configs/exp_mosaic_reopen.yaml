@@ -1,0 +1,63 @@
+# Exp6 式 Mosaic 重开配置
+# 从已有 best.pt 出发，重开 Mosaic 打破空间记忆，极低 lr 精调
+
+task: obb
+model: null  # CLI 指定各实验的 best.pt
+data: dataset_yolo/fold_0/data.yaml
+
+epochs: 100
+batch: 96
+imgsz: 800
+device: 0,1,2,3,4,5,6,7
+
+# ── 精调核心参数 ──
+optimizer: MuSGD     # 不用 auto，否则 lr0 被强制 0.01
+lr0: 0.0003           # 极低 lr，只精调不破坏
+lrf: 0.01
+momentum: 0.937
+weight_decay: 0.0005
+warmup_epochs: 3.0
+warmup_momentum: 0.8
+warmup_bias_lr: 0.1
+cos_lr: True
+
+# ── Mosaic 重开 ──
+mosaic: 1.0
+mosaic9: 0.2
+close_mosaic: 30      # 前 30ep 开 Mosaic，后 70ep 关掉精调
+mixup: 0.1
+
+# ── 增强参数 (与原配置一致) ──
+hsv_h: 0.015
+hsv_s: 0.3
+hsv_v: 0.2
+degrees: 0.0
+translate: 0.1
+scale: 0.5
+shear: 0.0
+perspective: 0.0
+flipud: 0.0
+fliplr: 0.5
+erasing: 0.4
+multi_scale: 0.1
+
+# ── Loss 参数 (与原配置一致) ──
+box: 7.5
+cls: 0.5
+dfl: 1.5
+angle: 1.0
+cls_pw: 0.5
+use_focal: True
+focal_alpha: 0.25
+focal_gamma: 2.0
+use_wise_iou: False
+
+# ── 其他 ──
+workers: 12
+seed: 42
+deterministic: True
+patience: 100
+plots: True
+save: True
+save_period: -1
+val: True

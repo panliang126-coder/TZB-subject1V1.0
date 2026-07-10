@@ -7,9 +7,10 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.distributed as dist
 
 from ultralytics.models.yolo.detect import DetectionValidator
-from ultralytics.utils import LOGGER, ops
+from ultralytics.utils import LOGGER, RANK, ops
 from ultralytics.utils.metrics import OBBMetrics, batch_probiou
 from ultralytics.utils.nms import TorchNMS
 from ultralytics.utils.plotting import plot_images
@@ -58,6 +59,10 @@ class OBBValidator(DetectionValidator):
         super().__init__(dataloader, save_dir, args, _callbacks)
         self.args.task = "obb"
         self.metrics = OBBMetrics()
+        # Competition Metrics (IoU=0.3) 累加器
+        self.comp_tp = 0
+        self.comp_fp = 0
+        self.comp_fn = 0
 
     def init_metrics(self, model: torch.nn.Module) -> None:
         """Initialize evaluation metrics for YOLO obb validation.
@@ -66,9 +71,14 @@ class OBBValidator(DetectionValidator):
             model (torch.nn.Module): Model to validate.
         """
         super().init_metrics(model)
+        # 重置 Competition Metrics 累加器（每次 validation 必须清零，否则跨 epoch 累积）
+        self.comp_tp = 0
+        self.comp_fp = 0
+        self.comp_fn = 0
         val = self.data.get(self.args.split, "")  # validation path
         self.is_dota = isinstance(val, str) and "DOTA" in val  # check if dataset is DOTA format
         self.confusion_matrix.task = "obb"  # set confusion matrix task to 'obb'
+        self.confusion_matrix.iou_thres = 0.3  # 比赛 IoU=0.3
 
     def _process_batch(self, preds: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]) -> dict[str, np.ndarray]:
         """Compute the correct prediction matrix for a batch of detections and ground truth bounding boxes.
@@ -89,10 +99,84 @@ class OBBValidator(DetectionValidator):
             >>> batch = {"cls": torch.randint(0, 5, (50,)), "bboxes": torch.rand(50, 5)}
             >>> correct_matrix = validator._process_batch(preds, batch)
         """
+        nc_val = len(self.names) if hasattr(self, 'names') and self.names else 80
         if batch["cls"].shape[0] == 0 or preds["cls"].shape[0] == 0:
+            # Competition: 排除 class 10 后计算 FP/FN
+            keep_p = preds["cls"] != (nc_val - 1)
+            keep_g = batch["cls"] != (nc_val - 1)
+            if batch["cls"].shape[0] == 0:
+                self.comp_fp += keep_p.sum().item()
+            if preds["cls"].shape[0] == 0:
+                self.comp_fn += keep_g.sum().item()
             return {"tp": np.zeros((preds["cls"].shape[0], self.niou), dtype=bool)}
         iou = batch_probiou(batch["bboxes"], preds["bboxes"])
-        return {"tp": self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()}
+        # ── COCO matching (IoU=0.5~0.95) ──
+        tp = self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()
+        # ── Competition matching (IoU=0.3, 过滤 class 10 other) ──
+        nc_val = len(self.names) if hasattr(self, 'names') and self.names else 80
+        keep_p = preds["cls"] != (nc_val - 1)
+        keep_g = batch["cls"] != (nc_val - 1)
+        if keep_p.any() and keep_g.any():
+            cp_iou = iou[keep_g][:, keep_p]
+            ct, cfp, cfn = self._competition_match(preds["cls"][keep_p], batch["cls"][keep_g], cp_iou)
+        else:
+            ct, cfp, cfn = 0, keep_p.sum().item(), keep_g.sum().item()
+        self.comp_tp += ct
+        self.comp_fp += cfp
+        self.comp_fn += cfn
+        return {"tp": tp}
+
+    @staticmethod
+    def _competition_match(
+        pred_cls: torch.Tensor, gt_cls: torch.Tensor, iou: torch.Tensor, iou_thr: float = 0.3
+    ) -> tuple[int, int, int]:
+        """
+        Competition IoU=0.3 贪心匹配。
+
+        与 COCO match_predictions 逻辑一致（贪心非匈牙利），但仅使用单一 IoU 阈值。
+
+        Args:
+            pred_cls: (N,) 预测类别
+            gt_cls:   (M,) GT 类别
+            iou:      (M, N) probiou 相似度矩阵
+            iou_thr:  IoU 阈值 (默认 0.3)
+
+        Returns:
+            (tp, fp, fn) 三元组
+        """
+        M, N = len(gt_cls), len(pred_cls)
+        if M == 0:
+            return 0, N, 0
+        if N == 0:
+            return 0, 0, M
+
+        # 类别过滤
+        gt_arr = gt_cls.reshape(-1, 1)  # (M, 1)
+        pd_arr = pred_cls.reshape(1, -1)  # (1, N)
+        correct_class = gt_arr == pd_arr  # (M, N)
+        valid = (iou > iou_thr) & correct_class
+
+        # 贪心匹配：按 IoU 降序
+        match_rows, match_cols = torch.where(valid)
+        if len(match_rows) == 0:
+            return 0, N, M
+
+        iou_vals = iou[match_rows, match_cols]
+        order = torch.argsort(iou_vals, descending=True)
+        match_rows = match_rows[order]
+        match_cols = match_cols[order]
+
+        matched_gt = set()
+        matched_pd = set()
+        for gi, pi in zip(match_rows.tolist(), match_cols.tolist()):
+            if gi not in matched_gt and pi not in matched_pd:
+                matched_gt.add(gi)
+                matched_pd.add(pi)
+
+        tp = len(matched_gt)
+        fp = N - len(matched_pd)
+        fn = M - len(matched_gt)
+        return tp, fp, fn
 
     def postprocess(self, preds: torch.Tensor) -> list[dict[str, torch.Tensor]]:
         """Postprocess OBB predictions.
@@ -238,6 +322,36 @@ class OBBValidator(DetectionValidator):
                 pbatch["imgsz"], predn["bboxes"].clone(), pbatch["ori_shape"], ratio_pad=pbatch["ratio_pad"], xywh=True
             ),
         }
+
+    def gather_stats(self) -> None:
+        """Gather stats from all GPUs, including competition TP/FP/FN."""
+        super().gather_stats()
+        # Gather competition stats across DDP ranks
+        if RANK == 0:
+            gathered = [None] * dist.get_world_size()
+            dist.gather_object(
+                {"tp": self.comp_tp, "fp": self.comp_fp, "fn": self.comp_fn},
+                gathered, dst=0,
+            )
+            # 重新汇总，避免 double-counting rank 0
+            self.comp_tp = sum(g["tp"] for g in gathered if g)
+            self.comp_fp = sum(g["fp"] for g in gathered if g)
+            self.comp_fn = sum(g["fn"] for g in gathered if g)
+        elif RANK > 0:
+            dist.gather_object(
+                {"tp": self.comp_tp, "fp": self.comp_fp, "fn": self.comp_fn},
+                None, dst=0,
+            )
+
+    def get_stats(self) -> dict[str, Any]:
+        """Calculate and return metrics including Competition F1."""
+        # Compute Competition F1 from accumulated TP/FP/FN
+        tp, fp, fn = self.comp_tp, self.comp_fp, self.comp_fn
+        precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
+        self.metrics.box.competition_f1 = f1
+        return super().get_stats()
 
     def eval_json(self, stats: dict[str, Any]) -> dict[str, Any]:
         """Evaluate YOLO output in JSON format and save predictions in DOTA format.

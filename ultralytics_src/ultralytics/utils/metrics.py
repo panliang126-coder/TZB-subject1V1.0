@@ -349,6 +349,7 @@ class ConfusionMatrix(DataExportMixin):
             save_matches (bool, optional): Save the indices of GTs, TPs, FPs, FNs for visualization.
         """
         self.task = task
+        self.iou_thres = 0.3 if task == "obb" else 0.45  # 比赛 IoU=0.3
         self.nc = len(names)  # number of classes
         self.matrix = (
             np.zeros((self.nc, self.nc))
@@ -399,8 +400,10 @@ class ConfusionMatrix(DataExportMixin):
         detections: dict[str, torch.Tensor],
         batch: dict[str, Any],
         conf: float = 0.25,
-        iou_thres: float = 0.45,
+        iou_thres: float | None = None,
     ) -> None:
+        if iou_thres is None:
+            iou_thres = getattr(self, "iou_thres", 0.45)
         """Update confusion matrix for object detection task.
 
         Args:
@@ -918,6 +921,7 @@ class Metric(SimpleClass):
         self.ap_class_index = []  # (nc, )
         self.nc = 0
         self.image_metrics = {}
+        self.competition_f1 = 0.0  # 比赛 Official F1 (IoU=0.3)
 
     @property
     def ap50(self) -> np.ndarray | list:
@@ -1181,11 +1185,11 @@ class DetMetrics(SimpleClass, DataExportMixin):
     @property
     def keys(self) -> list[str]:
         """Return a list of keys for accessing specific metrics."""
-        return ["metrics/precision(B)", "metrics/recall(B)", "metrics/mAP50(B)", "metrics/mAP50-95(B)"]
+        return ["metrics/precision(B)", "metrics/recall(B)", "metrics/mAP50(B)", "metrics/mAP50-95(B)", "metrics/competition_f1(B)"]
 
     def mean_results(self) -> list[float]:
-        """Calculate mean of detected objects & return precision, recall, mAP50, and mAP50-95."""
-        return self.box.mean_results()
+        """Calculate mean of detected objects & return precision, recall, mAP50, mAP50-95, competition_f1."""
+        return [*self.box.mean_results(), self.box.competition_f1]
 
     def class_result(self, i: int) -> tuple[float, float, float, float]:
         """Return the result of evaluating the performance of an object detection model on a specific class."""

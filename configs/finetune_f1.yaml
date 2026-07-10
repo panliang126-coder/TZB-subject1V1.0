@@ -1,0 +1,72 @@
+# F1 微调配置 — 从 enhanced_m_1500ep best.pt 出发，调整 loss 权重提 Recall
+# cls↑(0.5→1.5) dfl↓(1.5→1.0) lr↓(0.01→0.001)
+
+task: obb
+mode: train
+model: runs/enhanced_m_1500ep/weights/best.pt
+data: dataset_yolo/fold_0/data.yaml
+
+# ── 微调策略 ──
+epochs: 300
+batch: 24
+imgsz: 800
+workers: 24
+device: 0,1,2,3
+
+# ── 优化器 (低 lr 精调) ──
+optimizer: MuSGD          # 不用 auto，精确控制 lr
+lr0: 0.001                # 低 lr，微调不动大结构
+lrf: 0.01
+momentum: 0.937
+weight_decay: 0.0005
+warmup_epochs: 3
+warmup_momentum: 0.8
+warmup_bias_lr: 0.1
+cos_lr: true
+
+# ── Mosaic (不重开，已在真实场景训了很久) ──
+close_mosaic: 0
+amp: true
+multi_scale: 0.1
+seed: 42
+deterministic: true
+patience: 50              # 50 epoch 不涨就停
+pretrained: true          # 必须为 true，否则 trainer 丢弃 best.pt 权重
+nbs: 64
+
+# ── ☆ Loss 权重调整 ──
+box: 7.5                  # 保持
+cls: 1.5                  # ★ 0.5→1.5，强化分类，提 Recall
+dfl: 1.0                  # ★ 1.5→1.0，压边界回归过拟合
+angle: 1.0                # 保持
+
+# ── 其他 Loss 参数 ──
+cls_pw: 0.5
+use_focal: false
+use_wise_iou: false
+use_kld_angle: false
+use_slide_loss: false
+use_scale_aware: false
+
+# ── 数据增强 (微调阶段适度) ──
+mosaic: 0.0               # 不重开 mosaic
+mosaic9: 0.0
+mixup: 0.0
+auto_augment: randaugment
+erasing: 0.2              # 降低，不过度扰动
+hsv_h: 0.01
+hsv_s: 0.2
+hsv_v: 0.1
+degrees: 0.0
+translate: 0.05
+scale: 0.3
+shear: 0.0
+perspective: 0.0
+flipud: 0.0
+fliplr: 0.5
+
+# ── 保存策略 ──
+save: true
+save_period: -1
+val: true
+plots: true

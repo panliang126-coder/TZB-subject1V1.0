@@ -1095,7 +1095,15 @@ class v8OBBLoss(v8DetectionLoss):
 
         target_scores_sum = max(target_scores.sum(), 1)
 
-        # ── Classification Loss ──
+        # ── Other class mask (class 10: box/dfl/angle 不参与 loss) ──
+        with torch.no_grad():
+            is_other = target_scores.argmax(dim=-1) == (self.nc - 1)  # (B, N) hard label
+        fg_mask_no_other = fg_mask & ~is_other  # 排除了 class 10 的前景
+        valid_scores = target_scores.clone()
+        valid_scores[is_other] = 0.0
+        target_scores_sum_box = max(valid_scores.sum(), 1)
+
+        # ── Classification Loss (class 10 参与) ──
         if self.use_focal:
             # Focal Loss: 针对长尾分布, gamma控制对简单样本的抑制强度
             # FocalLoss.forward returns a scalar (mean(1).sum()), class_weights via focal_alpha
@@ -1106,44 +1114,42 @@ class v8OBBLoss(v8DetectionLoss):
                 cls_loss *= self.class_weights
         loss[1] = cls_loss.sum() / target_scores_sum
 
-        # Bbox & Angle loss
-        if fg_mask.sum():
+        # Bbox & Angle loss (class 10 不参与)
+        if fg_mask_no_other.sum():
             target_bboxes[..., :4] /= stride_tensor
-            weight = target_scores.sum(-1)[fg_mask]
+            weight = target_scores.sum(-1)[fg_mask_no_other]
 
             # ── Scale-aware Weight (★★★★★ 小目标高权重) ──
             if self.use_scale_aware and "scale_ids" in batch:
                 scale_ids = batch["scale_ids"]
                 if scale_ids is not None and scale_ids.numel() > 0:
-                    # 将 scale_id 映射到每个前景 anchor
-                    batch_idx_per_anchor = torch.arange(batch_size, device=self.device).repeat_interleave(fg_mask.shape[1])
-                    # 简化为: 越小的 scale_id 权重越高
-                    scale_weight = self._compute_scale_weight(batch, fg_mask)
-                    weight = weight * scale_weight[fg_mask].unsqueeze(-1)
-                    target_scores_sum = max((target_scores * scale_weight.unsqueeze(-1)).sum(), 1)
+                    scale_weight = self._compute_scale_weight(batch, fg_mask_no_other)
+                    weight = weight * scale_weight[fg_mask_no_other].unsqueeze(-1)
+                    valid_scores_sw = valid_scores * scale_weight.unsqueeze(-1)
+                    target_scores_sum_box = max(valid_scores_sw.sum(), 1)
 
             # ── Bbox Loss ──
             if self.use_wise_iou:
                 loss[0], loss[2] = self._wise_iou_loss(
                     pred_distri, pred_bboxes, anchor_points,
-                    target_bboxes, target_scores, target_scores_sum,
-                    fg_mask, weight, imgsz, stride_tensor,
+                    target_bboxes, valid_scores, target_scores_sum_box,
+                    fg_mask_no_other, weight, imgsz, stride_tensor,
                 )
             else:
                 loss[0], loss[2] = self.bbox_loss(
                     pred_distri, pred_bboxes, anchor_points,
-                    target_bboxes, target_scores, target_scores_sum,
-                    fg_mask, imgsz, stride_tensor,
+                    target_bboxes, valid_scores, target_scores_sum_box,
+                    fg_mask_no_other, imgsz, stride_tensor,
                 )
 
             # ── Angle Loss ──
             if self.use_kld_angle:
                 loss[3] = self._kld_angle_loss(
-                    pred_bboxes, target_bboxes, fg_mask, weight, target_scores_sum
+                    pred_bboxes, target_bboxes, fg_mask_no_other, weight, target_scores_sum_box
                 )
             else:
                 loss[3] = self.calculate_angle_loss(
-                    pred_bboxes, target_bboxes, fg_mask, weight, target_scores_sum
+                    pred_bboxes, target_bboxes, fg_mask_no_other, weight, target_scores_sum_box
                 )
         else:
             loss[0] += (pred_angle * 0).sum()
