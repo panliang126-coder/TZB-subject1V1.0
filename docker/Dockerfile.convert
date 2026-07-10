@@ -1,0 +1,88 @@
+# ==============================================================================
+# 天智杯 - ONNX→OM 转换镜像 (ATC Compiler)
+# 目标芯片: Ascend 910B3
+# CANN 版本: 8.1.RC1
+# ==============================================================================
+#
+# 使用说明:
+#   1. 编译镜像:
+#      docker build -f docker/Dockerfile.convert -t tzb-convert:latest .
+#
+#   2. 运行容器执行转换:
+#      docker run --rm -v $(pwd)/runs/exp6_ep75/weights:/workspace:Z \
+#        tzb-convert:latest bash /workspace/../convert.sh yolo
+#
+# 注意:
+#   - 本镜像基于 ARM64 (Kunpeng)，若在 x86 机器编译需开启 QEMU 模拟
+#   - 若无法拉取华为官方镜像，请参照下文 Plan B 自行构建
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# Plan A: 华为官方 CANN 镜像 (推荐，需华为云账号)
+# ------------------------------------------------------------------------------
+# 华为 AscendHub 镜像仓库: ascendhub.huawei.com
+# 常用 tag 格式: 8.1.RC1-<soc>-<os>-<arch>
+FROM ascendhub.huawei.com/public-ascendhub/ascend-cann-toolkit:8.1.RC1-910b3-ubuntu22.04-aarch64 AS plan-a
+
+# ------------------------------------------------------------------------------
+# Plan B: 通用 ARM64 Ubuntu + CANN .run 安装 (备用)
+# ------------------------------------------------------------------------------
+# 如果 Plan A 的镜像拉不到（私有仓库/网络限制），使用此方案自行安装
+# 需要提前下载 Ascend-cann-toolkit_8.1.RC1_linux-aarch64.run 放在 docker/ 同级目录
+# FROM arm64v8/ubuntu:22.04 AS plan-b
+#
+# ARG CANN_PKG=Ascend-cann-toolkit_8.1.RC1_linux-aarch64.run
+#
+# ENV DEBIAN_FRONTEND=noninteractive
+# RUN apt-get update && apt-get install -y --no-install-recommends \
+#     python3 python3-pip python3-dev \
+#     bash curl wget vim \
+#     build-essential cmake \
+#     libstdc++6 libgomp1 libpython3.10 \
+#     ca-certificates && \
+#     rm -rf /var/lib/apt/lists/*
+#
+# COPY ${CANN_PKG} /tmp/
+# RUN chmod +x /tmp/${CANN_PKG} && \
+#     /tmp/${CANN_PKG} --install --install-path=/usr/local/Ascend --install-for-all && \
+#     rm -f /tmp/${CANN_PKG}
+#
+# ENV ASCEND_HOME_PATH=/usr/local/Ascend/ascend-toolkit/latest
+# ENV LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/lib64:${ASCEND_HOME_PATH}/lib64/plugin/opskernel:${LD_LIBRARY_PATH}
+# ENV PATH=${ASCEND_HOME_PATH}/bin:${ASCEND_HOME_PATH}/compiler/ccec_compiler/bin:${PATH}
+# ENV PYTHONPATH=${ASCEND_HOME_PATH}/python/site-packages:${PYTHONPATH}
+# ENV ASCEND_AICPU_PATH=${ASCEND_HOME_PATH}
+# ENV ASCEND_OPP_PATH=${ASCEND_HOME_PATH}/opp
+
+# ------------------------------------------------------------------------------
+# 公共配置（Plan A / B 共享）
+# ------------------------------------------------------------------------------
+
+# 设置 Ascend 环境变量
+ENV ASCEND_HOME_PATH=/usr/local/Ascend/ascend-toolkit/latest
+ENV LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/lib64:${ASCEND_HOME_PATH}/lib64/plugin/opskernel:${LD_LIBRARY_PATH}
+ENV PATH=${ASCEND_HOME_PATH}/bin:${ASCEND_HOME_PATH}/compiler/ccec_compiler/bin:${PATH}
+ENV PYTHONPATH=${ASCEND_HOME_PATH}/python/site-packages:${PYTHONPATH}
+ENV ASCEND_AICPU_PATH=${ASCEND_HOME_PATH}
+ENV ASCEND_OPP_PATH=${ASCEND_HOME_PATH}/opp
+
+# 额外依赖
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 python3-pip \
+    libgomp1 libpython3.10 \
+    ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/*
+
+# Python 依赖（ONNX 模型验证用，非必须）
+RUN pip3 install --no-cache-dir onnx onnxruntime 2>/dev/null || true
+
+# 工作目录
+WORKDIR /workspace
+
+# 复制一键转换脚本
+COPY docker/convert.sh /usr/local/bin/convert.sh
+RUN chmod +x /usr/local/bin/convert.sh
+
+# 设置默认入口
+ENTRYPOINT ["/usr/local/bin/convert.sh"]
+CMD ["model"]

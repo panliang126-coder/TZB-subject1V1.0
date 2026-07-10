@@ -1,0 +1,36 @@
+# 使用官方 Python 基础镜像
+FROM swr.cn-south-1.myhuaweicloud.com/ascendhub/mindspore:2.9.0-910b-ubuntu22.04-py3.11
+USER root
+# 设置工作目录
+WORKDIR /workspace
+
+# COPY ./requirements.txt .
+# RUN pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple
+# RUN pip install --no-cache-dir -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+# RUN pip install -U ultralytics
+
+# 设置环境变量
+ENV ASCEND_TOOLKIT_HOME=/usr/local/Ascend/ascend-toolkit/latest
+ENV LD_LIBRARY_PATH=${ASCEND_TOOLKIT_HOME}/lib64:${ASCEND_TOOLKIT_HOME}/lib64/plugin/opskernel:${ASCEND_TOOLKIT_HOME}/lib64/plugin/nnengine:${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe/op_tiling/lib/linux/$(arch):$LD_LIBRARY_PATH
+ENV LD_LIBRARY_PATH=${ASCEND_TOOLKIT_HOME}/tools/aml/lib64:${ASCEND_TOOLKIT_HOME}/tools/aml/lib64/plugin:$LD_LIBRARY_PATH
+ENV PYTHONPATH=${ASCEND_TOOLKIT_HOME}/python/site-packages:${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe:$PYTHONPATH
+ENV PATH=${ASCEND_TOOLKIT_HOME}/bin:${ASCEND_TOOLKIT_HOME}/compiler/ccec_compiler/bin:${ASCEND_TOOLKIT_HOME}/tools/ccec_compiler/bin:$PATH
+ENV ASCEND_AICPU_PATH=${ASCEND_TOOLKIT_HOME}
+ENV ASCEND_OPP_PATH=${ASCEND_TOOLKIT_HOME}/opp
+ENV TOOLCHAIN_HOME=${ASCEND_TOOLKIT_HOME}/toolkit
+ENV ASCEND_HOME_PATH=${ASCEND_TOOLKIT_HOME}
+
+ENV GIT_PYTHON_REFRESH=quiet
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONIOENCODING=UTF-8
+
+# 验证安装
+# RUN python -c "import numpy; print(f'NumPy version: {numpy.__version__}')"
+# RUN python -c "import tensorflow as tf; print(f'TensorFlow version: {tf.__version__}')"
+
+# COPY ./ ./
+# COPY ./Arial.ttf /root/.config/Ultralytics/
+
+# 设置容器启动时的默认命令
+CMD ["/bin/bash"]

@@ -1,0 +1,40 @@
+# 天智杯 Docker Build - 排除不必要的文件以减小构建上下文
+
+# 训练产物 (但保留最佳模型文件)
+runs/*
+!runs/exp6_ep75/
+!runs/exp6_ep75/weights/
+!runs/exp6_ep75/weights/best.pt
+output/
+*.log
+
+# 数据集
+dataset/
+dataset_yolo/
+datasets/
+basic_images/*.tar.gz
+
+# 开发调试
+__pycache__/
+*.pyc
+*.pyo
+.ipynb_checkpoints/
+.pytest_cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Git
+.git/
+
+# 计划文档
+TODO*.md
+Training_plan*.md
+ABLATION_PLAN*.md
+
+# 临时文件
+*.tmp
+*.temp

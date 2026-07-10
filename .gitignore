@@ -23,6 +23,12 @@ __pycache__/
 .eggs/
 *.egg-info/
 
+# Docker images & large archives
+*.tar.gz
+*.tar
+*.zip
+.tmp-*
+
 # IDE
 .vscode/
 .idea/
