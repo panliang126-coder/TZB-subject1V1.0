@@ -1,0 +1,19 @@
+# YOLO OBB 10类数据集 (TZB + FAIR1M, 去other类)
+path: /data/work1/panliang/2026/00_TZB_game/YOLOv11/dataset_yolo/fold_0_10cls
+train: train/images
+val: /data/work1/panliang/2026/00_TZB_game/YOLOv11/dataset_yolo/test/images
+test: /data/work1/panliang/2026/00_TZB_game/YOLOv11/dataset_yolo/test/images
+
+names:
+  0: Bus
+  1: Cargo Truck
+  2: Dump Truck
+  3: Excavator
+  4: Small Car
+  5: Tractor
+  6: Trailer
+  7: Truck Tractor
+  8: Van
+  9: other-vehicle
+
+nc: 10
