@@ -195,6 +195,7 @@ class BaseTrainer:
         # Epoch level metrics
         self.best_fitness = None
         self.fitness = None
+        self.best_competition_f1 = 0.0
         self.loss = None
         self.tloss = None
         self.loss_names = ["Loss"]
@@ -424,6 +425,25 @@ class BaseTrainer:
         while True:
             self.epoch = epoch
             self.run_callbacks("on_train_epoch_start")
+            # ── Epoch-based unfreeze (EXP01 pseudo-label) ──
+            freeze_eps = getattr(self.args, "freeze_epochs", 0)
+            if freeze_eps and epoch == freeze_eps and self.freeze_layer_names:
+                LOGGER.info(f"🔓 Unfreezing model at epoch {epoch} (was frozen for {freeze_eps} epochs)")
+                self.freeze_layer_names = []
+                unwrap_model(self.model).requires_grad_(True)
+                # Rebuild optimizer for newly unfrozen params
+                weight_decay = self.args.weight_decay * self.batch_size * self.accumulate / self.args.nbs
+                iterations = math.ceil(len(self.train_loader.dataset) / max(self.batch_size, self.args.nbs)) * self.epochs
+                self.optimizer = self.build_optimizer(
+                    model=self.model,
+                    name=self.args.optimizer,
+                    lr=self.args.lr0,
+                    momentum=self.args.momentum,
+                    decay=weight_decay,
+                    iterations=iterations,
+                )
+                self._setup_scheduler()
+                self.scheduler.last_epoch = epoch - 1
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")  # suppress 'Detected lr_scheduler.step() before optimizer.step()'
                 self.scheduler.step()
@@ -735,6 +755,7 @@ class BaseTrainer:
             {
                 "epoch": self.epoch,
                 "best_fitness": self.best_fitness,
+                "best_competition_f1": self.best_competition_f1,
                 "model": None,  # resume and final checkpoints derive from EMA
                 "ema": ema,
                 "updates": self.ema.updates,
@@ -764,6 +785,10 @@ class BaseTrainer:
         self.last.write_bytes(serialized_ckpt)  # save last.pt
         if self.best_fitness == self.fitness:
             self.best.write_bytes(serialized_ckpt)  # save best.pt
+        # Save best_f1.pt (Competition F1 best)
+        current_f1 = self.metrics.get("metrics/competition_f1(B)", 0.0)
+        if current_f1 > 0 and self.best_competition_f1 == current_f1:
+            (self.wdir / "best_f1.pt").write_bytes(serialized_ckpt)
         if (self.save_period > 0) and (self.epoch % self.save_period == 0):
             (self.wdir / f"epoch{self.epoch}.pt").write_bytes(serialized_ckpt)  # save epoch, i.e. 'epoch3.pt'
         return True
@@ -866,6 +891,10 @@ class BaseTrainer:
         fitness = metrics.pop("fitness", -self.loss.detach().cpu().numpy())  # use loss as fitness measure if not found
         if not self.best_fitness or self.best_fitness < fitness:
             self.best_fitness = fitness
+        # Track best Competition F1 for best_f1.pt saving
+        competition_f1 = metrics.get("metrics/competition_f1(B)", 0.0)
+        if competition_f1 > self.best_competition_f1:
+            self.best_competition_f1 = competition_f1
         return metrics, fitness
 
     def get_model(self, cfg=None, weights=None, verbose=True):
@@ -984,6 +1013,12 @@ class BaseTrainer:
                     "val",
                     "plots",
                     "distill_model",
+                    "epochs",
+                    "lr0",
+                    "lrf",
+                    "optimizer",
+                    "cos_lr",
+                    "warmup_epochs",
                 ):  # allow arg updates to reduce memory or update device on resume
                     if k in overrides:
                         setattr(self.args, k, overrides[k])
@@ -1016,6 +1051,7 @@ class BaseTrainer:
             self.ema.ema.load_state_dict(ckpt["ema"].float().state_dict())
             self.ema.updates = ckpt["updates"]
         self.best_fitness = ckpt.get("best_fitness", 0.0)
+        self.best_competition_f1 = ckpt.get("best_competition_f1", 0.0)
 
     def _handle_nan_recovery(self, epoch):
         """Detect and recover from NaN/Inf loss and fitness collapse by loading last checkpoint."""
@@ -1063,16 +1099,17 @@ class BaseTrainer:
         if ckpt is None or not self.resume:
             return
         start_epoch = ckpt.get("epoch", -1) + 1
+        # Allow fine-tuning beyond original epochs (e.g. stripped optimizer, extend training)
+        if self.epochs <= start_epoch:
+            LOGGER.info(
+                f"{self.model} has been trained for {ckpt['epoch']} epochs. Fine-tuning for {self.epochs} more epochs."
+            )
+            self.epochs += ckpt["epoch"]  # finetune additional epochs
         assert 0 < start_epoch < self.epochs, (
             f"{self.args.model} training to {self.epochs} epochs is finished, nothing to resume.\n"
             f"Start a new training without resuming, i.e. 'yolo train model={self.args.model}'"
         )
         LOGGER.info(f"Resuming training {self.args.model} from epoch {start_epoch + 1} to {self.epochs} total epochs")
-        if self.epochs < start_epoch:
-            LOGGER.info(
-                f"{self.model} has been trained for {ckpt['epoch']} epochs. Fine-tuning for {self.epochs} more epochs."
-            )
-            self.epochs += ckpt["epoch"]  # finetune additional epochs
         self._load_checkpoint_state(ckpt)
         if getattr(unwrap_model(self.model), "end2end", False):
             # initialize loss and resume o2o and o2m args

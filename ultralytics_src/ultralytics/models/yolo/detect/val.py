@@ -298,18 +298,15 @@ class DetectionValidator(BaseValidator):
         # Print results per class
         if self.args.verbose and not self.training and self.nc > 1:
             for i, c in enumerate(self.metrics.ap_class_index):
-                n_per_class = 3 + len(self.metrics.class_result(i))
-                assert n_per_class == n_placeholders, (
-                    f'print_results per-class mismatch: {n_placeholders} placeholders vs {n_per_class} args '
-                    f'(class_result={len(self.metrics.class_result(i))})'
-                )
+                class_metrics = self.metrics.class_result(i)
+                pf_class = "%22s" + "%11i" * 2 + "%11.3g" * len(class_metrics)
                 LOGGER.info(
-                    pf
+                    pf_class
                     % (
                         self.names[c],
                         self.metrics.nt_per_image[c],
                         self.metrics.nt_per_class[c],
-                        *self.metrics.class_result(i),
+                        *class_metrics,
                     )
                 )
 

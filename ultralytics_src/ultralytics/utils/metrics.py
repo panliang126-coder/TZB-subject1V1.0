@@ -1202,8 +1202,8 @@ class DetMetrics(SimpleClass, DataExportMixin):
 
     @property
     def fitness(self) -> float:
-        """Return the fitness of box object."""
-        return self.box.fitness()
+        """Return fitness: 50% competition_f1 + 10% mAP50 + 40% mAP50-95."""
+        return 0.5 * self.box.competition_f1 + 0.1 * self.box.map50 + 0.4 * self.box.map
 
     @property
     def ap_class_index(self) -> list:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numpy as np
 from pathlib import Path
 from typing import Any
 
@@ -1112,12 +1113,29 @@ class v8OBBLoss(v8DetectionLoss):
             cls_loss = self.bce(pred_scores, target_scores.to(dtype))  # BCE, shape [B, N, nc]
             if self.class_weights is not None:
                 cls_loss *= self.class_weights
+            # Pseudo label weight: per-image weight → broadcast to all predictions
+            pw = batch.get("pseudo_weight")
+            if pw is not None and isinstance(pw, (list, tuple)):
+                pw_img = torch.as_tensor([float(np.asarray(p).ravel()[0]) for p in pw], device=cls_loss.device)
+                # Expand from (B,) to (B, N, 1) for broadcast with cls_loss (B, N, nc)
+                pw_expand = pw_img.view(-1, 1, 1)  # (B, 1, 1) → broadcasts to (B, N, nc)
+                cls_loss = cls_loss * pw_expand
         loss[1] = cls_loss.sum() / target_scores_sum
 
         # Bbox & Angle loss (class 10 不参与)
         if fg_mask_no_other.sum():
             target_bboxes[..., :4] /= stride_tensor
             weight = target_scores.sum(-1)[fg_mask_no_other]
+            # Pseudo label weight (per-target, EXP01)
+            pw = batch.get("pseudo_weight")
+            if pw is not None:
+                # pw is list of per-image weights; broadcast to all predictions → select fg
+                if isinstance(pw, (list, tuple)):
+                    pw_img = torch.as_tensor([float(np.asarray(p).ravel()[0]) for p in pw], device=weight.device)
+                    pw_expand = pw_img.view(-1, 1).expand(-1, pred_scores.shape[1])  # (B, N)
+                    pw_fg = pw_expand.reshape(-1)[fg_mask.view(-1)]  # flatten & select fg
+                    pw_fg_no_other = pw_fg[fg_mask_no_other[fg_mask]]
+                    weight = weight * pw_fg_no_other.view(-1)
 
             # ── Scale-aware Weight (★★★★★ 小目标高权重) ──
             if self.use_scale_aware and "scale_ids" in batch:

@@ -130,7 +130,10 @@ def main():
     # ── 加载 YAML 配置 ──
     if args_parsed.cfg:
         args = _load_yaml_config(args_parsed.cfg)
-        args['data'] = str(PROJECT_ROOT / f'dataset_yolo/fold_{args_parsed.fold}/data.yaml')
+        # Only override data if YAML doesn't already have a custom path set
+        cfg_data = args.get('data', '')
+        if not cfg_data or cfg_data == f'dataset_yolo/fold_0/data.yaml':
+            args['data'] = str(PROJECT_ROOT / f'dataset_yolo/fold_{args_parsed.fold}/data.yaml')
     elif args_parsed.enhanced:
         args = get_enhanced_args(fold=args_parsed.fold)
     elif args_parsed.baseline:

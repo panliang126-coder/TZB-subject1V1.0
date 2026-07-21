@@ -35,7 +35,7 @@ from ultralytics.data.loaders import (
     autocast_list,
 )
 from ultralytics.data.utils import IMG_FORMATS, VID_FORMATS
-from ultralytics.utils import RANK, LOGGER, colorstr
+from ultralytics.utils import RANK, colorstr
 from ultralytics.utils.checks import check_file
 from ultralytics.utils.torch_utils import TORCH_2_0
 
@@ -256,38 +256,6 @@ def build_yolo_dataset(
 
     if fraction is None:
         fraction = cfg.fraction if mode == "train" else 1.0
-
-    # LMDB 加速: 如果配置了 lmdb_path，训练时从 LMDB 读取预解码图像
-    import os as _os2
-    lmdb_path = getattr(cfg, "lmdb_path", None) or getattr(cfg, "lmdb", None) or _os2.environ.get("YOLO_LMDB_PATH", "")
-    if lmdb_path and mode == "train" and dataset is YOLODataset:
-        try:
-            from tools.lmdb_dataset import LmdbYOLODataset  # noqa: PLC0415
-
-            LOGGER.info(f"LMDB 加速模式: {lmdb_path}")
-            return LmdbYOLODataset(
-                img_path=img_path,
-                imgsz=cfg.imgsz,
-                batch_size=batch,
-                augment=mode == "train",
-                hyp=cfg,
-                rect=cfg.rect or rect,
-                cache=cfg.cache or None,
-                single_cls=cfg.single_cls or False,
-                stride=stride,
-                pad=pad,
-                prefix=colorstr(f"{mode}: "),
-                task=cfg.task,
-                classes=cfg.classes,
-                data=data,
-                fraction=fraction,
-                lmdb_path=lmdb_path,
-            )
-        except ImportError:
-            LOGGER.warning("lmdb 未安装，回退到磁盘读取。安装: pip install lmdb")
-        except Exception as e:
-            LOGGER.warning(f"LMDB 初始化失败 ({e})，回退到磁盘读取")
-
     return dataset(
         img_path=img_path,
         imgsz=cfg.imgsz,

@@ -117,6 +117,12 @@ class BaseDataset(Dataset):
         self.im_files = self.get_img_files(self.img_path)
         self.labels = self.get_labels()
         self.update_labels(include_class=classes)  # single_cls and include_class
+        # ── Pseudo Label Weight: 0.30 for pseudo, 1.0 for real (per-image scalar) ──
+        for lb in self.labels:
+            n = len(lb.get("cls", []))
+            is_pseudo = "pseudo_fair1m_test" in lb.get("im_file", "")
+            w = 0.3 if is_pseudo else 1.0
+            lb["pseudo_weight"] = np.full(max(n, 1), w, dtype=np.float32)  # at least 1 element for bg images
         self.ni = len(self.labels)  # number of images
         self.rect = rect
         self.batch_size = batch_size
@@ -228,7 +234,26 @@ class BaseDataset(Dataset):
         """
         im, f, fn = self.ims[i], self.im_files[i], self.npy_files[i]
         if im is None:  # not cached in RAM
-            if fn.exists():  # load npy
+            # LMDB 加速: 如果设置了 YOLO_LMDB_PATH 且 augment=True (训练时)
+            _lmdb = os.environ.get("YOLO_LMDB_PATH", "")
+            if _lmdb and self.augment:
+                try:
+                    import lmdb as _lmdb_mod
+                    _env = getattr(self, "_lmdb_env", None)
+                    if _env is None:
+                        _env = _lmdb_mod.open(_lmdb, readonly=True, lock=False, readahead=False,
+                                              meminit=False, max_readers=1024)
+                        self._lmdb_env = _env
+                    with _env.begin() as _txn:
+                        _raw = _txn.get(Path(f).stem.encode("utf-8"))
+                    if _raw is not None:
+                        import struct as _struct
+                        _h, _w, _c = _struct.unpack(">HHB", _raw[:5])
+                        im = np.frombuffer(_raw[5:], dtype=np.uint8).reshape(_h, _w, _c)
+                except Exception:
+                    pass  # LMDB 失败则回退到正常加载
+
+            if im is None and fn.exists():  # load npy
                 try:
                     im = np.load(fn)
                     npy_channels = im.shape[-1] if im.ndim >= 3 else 1
